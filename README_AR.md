@@ -1,15 +1,28 @@
 # FOREX AI PRO MAX
 
-نسخة أولية من Worker لبوت تيليجرام تعليمي ومحاكاة افتراضية فقط. لا تنفذ صفقات حقيقية ولا تقدم توصيات مالية.
+نسخة Cloudflare Worker لبوت تيليجرام تعليمي، مع أزرار قائمة رئيسية وروابط فحص الاتصال وإعداد Webhook.
+
+## مهم
+- النظام تعليمي ومحاكاة افتراضية فقط.
+- لا يحتوي على تنفيذ صفقات حقيقية.
+- لا يعرض أسعاراً أو أخباراً مباشرة غير موصولة بمصدر موثوق.
+- لا تضع Telegram Bot Token داخل GitHub أو داخل الملفات.
 
 ## الملفات
-- `index.js`: كود Cloudflare Worker ومعالج Telegram webhook.
-- `wrangler.toml`: إعداد Worker وربط قاعدة D1.
+- `index.js`: التطبيق الكامل.
+- `wrangler.toml`: إعداد Cloudflare Worker وربط D1.
+- `schema.sql`: جداول أساسية اختيارية لقاعدة جديدة فقط.
 
-## إعداد Cloudflare بعد ربط GitHub
-1. أضف Secret باسم `TELEGRAM_BOT_TOKEN` وضع فيه توكن البوت من BotFather.
-2. تأكد من وجود D1 binding باسم `DB`، وقاعدة البيانات `forex_ai_pro_max_db`.
-3. اضبط Webhook على: `https://YOUR-WORKER.workers.dev/telegram`.
-4. اختبر `https://YOUR-WORKER.workers.dev/health`.
+## إعداد Cloudflare
+1. ارفع واستبدل الملفات في مستودع GitHub المرتبط بـ Cloudflare.
+2. تأكد أن Cloudflare Secret اسمه `TELEGRAM_BOT_TOKEN`.
+3. تأكد أن D1 binding اسمه `DB` ومربوط بقاعدة `forex_ai_pro_max_db`.
+4. بعد نجاح النشر افتح:
+   - `/health`
+   - `/telegram-test`
+   - `/set-webhook`
+   - `/webhook-info`
+5. افتح البوت في Telegram واضغط Start.
 
-لا تضع توكن Telegram داخل ملفات GitHub أو داخل الكود.
+## تنبيه قاعدة البيانات
+لا تشغّل `schema.sql` على قاعدة البيانات الحالية إذا كانت الجداول موجودة؛ الملف مخصص لإنشاء قاعدة جديدة فقط. هذا الإصدار لا يغيّر الجداول الموجودة ولا يعتمد على أعمدتها.
