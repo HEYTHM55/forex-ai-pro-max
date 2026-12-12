@@ -10,55 +10,114 @@ const MENU = {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
     if (url.pathname === "/health") {
-      return Response.json({ ok: true, service: "FOREX AI PRO MAX", database: !!env.DB });
+      return Response.json({
+        ok: true,
+        service: "FOREX AI PRO MAX",
+        telegramTokenConfigured: Boolean(env.TELEGRAM_BOT_TOKEN),
+        databaseBound: Boolean(env.DB)
+      });
     }
+
+    if (url.pathname === "/db-test") {
+      if (!env.DB) return Response.json({ ok: false, error: "D1 binding DB is missing" }, { status: 503 });
+      try {
+        const result = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").all();
+        return Response.json({ ok: true, database: "connected", tables: (result.results || []).map(row => row.name) });
+      } catch (error) {
+        return Response.json({ ok: false, database: "error", message: String(error.message || error) }, { status: 500 });
+      }
+    }
+
     if (url.pathname === "/telegram" && request.method === "POST") {
-      const update = await request.json();
-      await handleUpdate(update, env);
-      return Response.json({ ok: true });
+      let update;
+      try {
+        update = await request.json();
+      } catch {
+        return Response.json({ ok: false, error: "Invalid JSON" }, { status: 400 });
+      }
+      try {
+        await handleUpdate(update, env);
+        return Response.json({ ok: true, received: true });
+      } catch (error) {
+        console.error("Telegram update error:", error);
+        return Response.json({ ok: false, error: "Update processing failed" }, { status: 500 });
+      }
     }
+
     return new Response("FOREX AI PRO MAX is online", { status: 200 });
   }
 };
 
 async function telegram(method, payload, env) {
-  if (!env.TELEGRAM_BOT_TOKEN) return;
-  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+  if (!env.TELEGRAM_BOT_TOKEN) {
+    console.error("Missing TELEGRAM_BOT_TOKEN secret");
+    return null;
+  }
+  const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload)
   });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.ok) {
+    console.error(`Telegram ${method} failed:`, result);
+  }
+  return result;
 }
 
 async function handleUpdate(update, env) {
-  const message = update.message;
-  const callback = update.callback_query;
-  if (callback) {
-    const chatId = callback.message.chat.id;
-    const key = callback.data;
+  if (update.callback_query) {
+    const callback = update.callback_query;
+    const chatId = callback.message?.chat?.id;
     const replies = {
-      analysis: "📊 قسم التحليل التعليمي قيد التجهيز. لا تُستخدم هذه النسخة لاتخاذ قرارات مالية أو تنفيذ صفقات.",
-      demo: "🧪 المحفظة الافتراضية ستكون للتدريب فقط، دون أموال حقيقية أو تنفيذ صفقات.",
-      learn: "📚 الفوركس هو سوق تبادل العملات. ابدأ بفهم أزواج العملات، النقاط، والرافعة ومخاطرها قبل أي محاكاة.",
-      status: "✅ البوت يعمل. قاعدة البيانات: " + (env.DB ? "متصلة" : "غير مربوطة")
+      analysis: "📊 التحليل التعليمي قيد التجهيز. سنعرض مفاهيم السوق والمؤشرات لأغراض التعلم فقط، وليس كتوصيات تداول.",
+      demo: "🧪 المحفظة الافتراضية مخصصة للتدريب فقط، دون أموال حقيقية أو تنفيذ صفقات.",
+      learn: "📚 ابدأ بتعلم أزواج العملات، سعر العرض والطلب، النقاط، التقلب، وإدارة المخاطر. لا تستخدم الرافعة المالية دون فهم مخاطرها.",
+      status: `✅ البوت يستقبل التحديثات. قاعدة البيانات: ${env.DB ? "مربوطة" : "غير مربوطة"}.`
     };
     await telegram("answerCallbackQuery", { callback_query_id: callback.id }, env);
-    await telegram("sendMessage", { chat_id: chatId, text: replies[key] || "اختر من القائمة:", reply_markup: MENU }, env);
+    if (chatId) {
+      await telegram("sendMessage", {
+        chat_id: chatId,
+        text: replies[callback.data] || "اختر أحد أقسام القائمة:",
+        reply_markup: MENU
+      }, env);
+    }
     return;
   }
+
+  const message = update.message;
   if (!message?.chat?.id) return;
   const chatId = message.chat.id;
+  const text = (message.text || "").trim();
   const firstName = message.from?.first_name || "صديقنا";
+
   if (env.DB && message.from?.id) {
     try {
-      await env.DB.prepare("INSERT OR IGNORE INTO users (telegram_id, username) VALUES (?, ?)")
-        .bind(String(message.from.id), message.from.username || null).run();
-    } catch (_) {}
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO users (telegram_id, username) VALUES (?, ?)"
+      ).bind(String(message.from.id), message.from.username || null).run();
+    } catch (error) {
+      console.error("User database write skipped:", error);
+    }
   }
+
+  let reply;
+  if (text === "/start" || text === "/menu") {
+    reply = `أهلاً ${firstName} بك في FOREX AI PRO MAX!\n\nمنصة تعليمية لفهم الفوركس والذهب والفضة، مع محاكاة افتراضية فقط. لا تنفذ صفقات حقيقية ولا تقدم ضمانات أرباح.`;
+  } else if (text === "/help") {
+    reply = "استخدم /start لعرض القائمة. اختر التحليل التعليمي أو المحفظة الافتراضية أو تعلم الفوركس.";
+  } else if (text) {
+    reply = "وصلت رسالتك بنجاح. استخدم أزرار القائمة لاختيار القسم الذي تريده، أو أرسل /start لعرضها.";
+  } else {
+    reply = "أستقبل حالياً الرسائل النصية. أرسل /start لعرض القائمة.";
+  }
+
   await telegram("sendMessage", {
     chat_id: chatId,
-    text: `أهلاً ${firstName} في FOREX AI PRO MAX!\nمنصة تعليمية ومحاكاة افتراضية فقط، وليست توصية مالية.`,
+    text: reply,
     reply_markup: MENU
   }, env);
 }
