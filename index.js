@@ -20,6 +20,45 @@ export default {
       });
     }
 
+    if (url.pathname === "/telegram-test") {
+      if (!env.TELEGRAM_BOT_TOKEN) {
+        return Response.json({ ok: false, error: "TELEGRAM_BOT_TOKEN secret is missing" }, { status: 503 });
+      }
+      try {
+        const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getMe`);
+        const result = await response.json().catch(() => ({}));
+        return Response.json({
+          ok: Boolean(response.ok && result.ok),
+          telegram: response.ok && result.ok ? "connected" : "error",
+          bot_username: result.result?.username || null,
+          bot_name: result.result?.first_name || null,
+          error_code: result.error_code || null,
+          description: result.description || null
+        }, { status: response.ok && result.ok ? 200 : 502 });
+      } catch (error) {
+        return Response.json({ ok: false, telegram: "error", description: String(error.message || error) }, { status: 502 });
+      }
+    }
+
+    if (url.pathname === "/webhook-info") {
+      if (!env.TELEGRAM_BOT_TOKEN) {
+        return Response.json({ ok: false, error: "TELEGRAM_BOT_TOKEN secret is missing" }, { status: 503 });
+      }
+      try {
+        const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/getWebhookInfo`);
+        const result = await response.json().catch(() => ({}));
+        return Response.json({
+          ok: Boolean(response.ok && result.ok),
+          webhook_url: result.result?.url || "",
+          pending_update_count: result.result?.pending_update_count ?? null,
+          last_error_message: result.result?.last_error_message || null,
+          description: result.description || null
+        }, { status: response.ok && result.ok ? 200 : 502 });
+      } catch (error) {
+        return Response.json({ ok: false, description: String(error.message || error) }, { status: 502 });
+      }
+    }
+
     if (url.pathname === "/db-test") {
       if (!env.DB) return Response.json({ ok: false, error: "D1 binding DB is missing" }, { status: 503 });
       try {
