@@ -1,0 +1,8 @@
+name = "forex-ai-pro-max"
+main = "index.js"
+compatibility_date = "2026-12-12"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "forex_ai_pro_max_db"
+database_id = "b51974a6-4955-4332-b51c-e8e17b344b20"
