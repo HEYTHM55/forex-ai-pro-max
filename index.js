@@ -1,189 +1,69 @@
-const SERVICE = "FOREX AI PRO MAX";
-const WEBHOOK_PATH = "/telegram";
-
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    const path = url.pathname;
-
-    if (request.method === "OPTIONS") {
-      return new Response(null, { headers: corsHeaders() });
-    }
-
-    if (path === "/" && request.method === "GET") {
-      return json({ ok: true, service: SERVICE, status: "online", mode: "educational-and-virtual-only" });
-    }
-
-    if (path === "/health" && request.method === "GET") {
-      return json({
-        ok: true,
-        service: SERVICE,
-        telegramTokenConfigured: Boolean(env.TELEGRAM_BOT_TOKEN),
-        databaseConfigured: Boolean(env.DB),
-        mode: "educational-and-virtual-only"
-      });
-    }
-
-    if (path === "/db-test" && request.method === "GET") {
-      if (!env.DB) return json({ ok: false, database: "not_configured" }, 503);
-      try {
-        const result = await env.DB.prepare(
-          "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-        ).all();
-        return json({ ok: true, database: "connected", tables: (result.results || []).map(x => x.name) });
-      } catch (error) {
-        return json({ ok: false, database: "error", message: safeError(error) }, 500);
-      }
-    }
-
-    if (path === "/telegram-test" && request.method === "GET") {
-      const result = await telegramCall(env, "getMe", {});
-      if (!result.ok) return json({ ok: false, telegram: "not_connected", error: result.description || "Telegram API error" }, 502);
-      return json({
-        ok: true,
-        telegram: "connected",
-        bot_username: result.result.username,
-        bot_name: result.result.first_name
-      });
-    }
-
-    if (path === "/set-webhook" && request.method === "GET") {
-      if (!env.TELEGRAM_BOT_TOKEN) return json({ ok: false, error: "Missing TELEGRAM_BOT_TOKEN secret" }, 500);
-      const webhookUrl = `${url.origin}${WEBHOOK_PATH}`;
-      const result = await telegramCall(env, "setWebhook", {
-        url: webhookUrl,
-        allowed_updates: ["message", "callback_query"],
-        drop_pending_updates: false
-      });
-      return json({ ok: Boolean(result.ok), webhook_url: webhookUrl, telegram: result });
-    }
-
-    if (path === "/webhook-info" && request.method === "GET") {
-      const result = await telegramCall(env, "getWebhookInfo", {});
-      return json({ ok: Boolean(result.ok), telegram: result });
-    }
-
-    if (path === WEBHOOK_PATH && request.method === "POST") {
-      let update;
-      try {
-        update = await request.json();
-      } catch {
-        return json({ ok: false, error: "Invalid JSON" }, 400);
-      }
-      try {
-        await handleTelegramUpdate(update, env);
-      } catch (error) {
-        console.error("Telegram update error:", safeError(error));
-      }
-      return json({ ok: true, received: true });
-    }
-
-    return json({ ok: false, error: "Not found" }, 404);
-  }
+const VERSION = 'V PRO 3.0.0';
+const ASSETS = {
+  'XAUUSD': { name: 'Gold (GC futures proxy)', yahoo: 'GC=F', type: 'metal' },
+  'EURUSD': { name: 'EUR/USD', yahoo: 'EURUSD=X', type: 'forex' },
+  'GBPUSD': { name: 'GBP/USD', yahoo: 'GBPUSD=X', type: 'forex' },
+  'USDJPY': { name: 'USD/JPY', yahoo: 'JPY=X', type: 'forex' },
+  'USDCHF': { name: 'USD/CHF', yahoo: 'CHF=X', type: 'forex' },
+  'AUDUSD': { name: 'AUD/USD', yahoo: 'AUDUSD=X', type: 'forex' },
+  'USDCAD': { name: 'USD/CAD', yahoo: 'CAD=X', type: 'forex' },
+  'NZDUSD': { name: 'NZD/USD', yahoo: 'NZDUSD=X', type: 'forex' },
+  'EURJPY': { name: 'EUR/JPY', yahoo: 'EURJPY=X', type: 'forex' },
+  'GBPJPY': { name: 'GBP/JPY', yahoo: 'GBPJPY=X', type: 'forex' },
+  'EURGBP': { name: 'EUR/GBP', yahoo: 'EURGBP=X', type: 'forex' },
+  'US30': { name: 'Dow Jones (proxy)', yahoo: '^DJI', type: 'index' }
 };
-
-async function handleTelegramUpdate(update, env) {
-  if (update.callback_query) {
-    const query = update.callback_query;
-    await telegramCall(env, "answerCallbackQuery", { callback_query_id: query.id });
-    const chatId = query.message?.chat?.id;
-    if (chatId) await handleMenuAction(chatId, query.data || "", env);
-    return;
-  }
-
-  const message = update.message;
-  if (!message?.chat?.id) return;
-  const chatId = message.chat.id;
-  const text = (message.text || "").trim();
-
-  if (text === "/start" || text === "/start@") {
-    await sendMessage(env, chatId,
-      "مرحباً بك في FOREX AI PRO MAX 🚀\n\nمنصة تعليمية لتحليل الأسواق والتجربة الافتراضية فقط.\nلا تنفّذ صفقات حقيقية ولا تقدّم ضمانات ربح.",
-      mainKeyboard()
-    );
-    return;
-  }
-
-  if (text === "/help" || text === "القائمة") {
-    await sendMessage(env, chatId, "اختر خدمة من القائمة:", mainKeyboard());
-    return;
-  }
-
-  if (text.startsWith("/")) {
-    await sendMessage(env, chatId, "الأمر غير معروف. اضغط /start لعرض القائمة.", mainKeyboard());
-    return;
-  }
-
-  if (text) {
-    await sendMessage(env, chatId,
-      "وصلت رسالتك ✅\nاستخدم أزرار القائمة للوصول إلى أدوات التحليل التعليمي والمحفظة الافتراضية.",
-      mainKeyboard()
-    );
-  }
+const FRAMES = {
+  '5m': { range: '5d', interval: '5m' },
+  '15m': { range: '1mo', interval: '15m' },
+  '30m': { range: '1mo', interval: '30m' },
+  '1h': { range: '3mo', interval: '1h' },
+  '4h': { range: '6mo', interval: '1h', aggregate: 4 },
+  '1d': { range: '1y', interval: '1d' },
+  '1w': { range: '5y', interval: '1wk' }
+};
+const enc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+async function tg(env, method, body) {
+  if (!env.TELEGRAM_BOT_TOKEN) throw new Error('Missing TELEGRAM_BOT_TOKEN secret');
+  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, { method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body) });
+  return r.json();
 }
-
-function mainKeyboard() {
-  return {
-    inline_keyboard: [
-      [{ text: "📊 تحليل تعليمي", callback_data: "analysis" }, { text: "⚡ فرصة افتراضية", callback_data: "virtual" }],
-      [{ text: "🌐 حالة السوق", callback_data: "market" }, { text: "📈 لوحة المؤشرات", callback_data: "indicators" }],
-      [{ text: "🧠 الاستراتيجيات", callback_data: "strategies" }, { text: "📰 الأخبار الاقتصادية", callback_data: "news" }],
-      [{ text: "💼 المحفظة الافتراضية", callback_data: "portfolio" }, { text: "🧾 سجل التجربة", callback_data: "history" }],
-      [{ text: "ℹ️ المساعدة", callback_data: "help" }]
-    ]
-  };
+async function ensureDb(env) {
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS vpro_users (telegram_id TEXT PRIMARY KEY, username TEXT, first_name TEXT, language TEXT DEFAULT 'ar', created_at TEXT DEFAULT CURRENT_TIMESTAMP)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS vpro_analysis (id INTEGER PRIMARY KEY AUTOINCREMENT, telegram_id TEXT, symbol TEXT, timeframe TEXT, direction TEXT, confidence INTEGER, price REAL, candle_time TEXT, source TEXT, summary TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS vpro_paper_log (id INTEGER PRIMARY KEY AUTOINCREMENT, telegram_id TEXT, symbol TEXT, timeframe TEXT, direction TEXT, entry_price REAL, status TEXT DEFAULT 'OPEN', created_at TEXT DEFAULT CURRENT_TIMESTAMP, closed_price REAL, result TEXT)`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS vpro_preferences (telegram_id TEXT PRIMARY KEY, symbol TEXT DEFAULT 'XAUUSD', timeframe TEXT DEFAULT '15m')`)
+  ]);
 }
-
-async function handleMenuAction(chatId, action, env) {
-  const messages = {
-    analysis: "📊 التحليل التعليمي\n\nهذه النسخة جاهزة لاستقبال وحدة بيانات السوق. لم يتم ربط مصدر أسعار مباشر بعد، لذلك لن نخترع سعراً أو مؤشرات.\n\nأرسل الرمز الذي تريد دراسته مثل EURUSD أو XAUUSD.",
-    virtual: "⚡ الفرصة الافتراضية\n\nوضع المحاكاة فقط مفعّل. لا توجد إشارة تداول مؤكدة حالياً لأن مصدر بيانات السوق غير مربوط.\nيمكنك استخدام هذه الصفحة لتجربة أفكارك دون أموال حقيقية.",
-    market: "🌐 حالة النظام\n\nالبوت متصل بتيليجرام عند نجاح إعداد Webhook.\nتحليل الأسعار المباشر يحتاج إلى مصدر بيانات خارجي، ولن نعرض أسعاراً غير موثوقة.",
-    indicators: "📈 لوحة المؤشرات\n\nالوحدات المخطط لها: RSI وMACD والمتوسطات المتحركة وATR.\nلن تُحسب المؤشرات حتى تتوفر بيانات شموع موثوقة.",
-    strategies: "🧠 الاستراتيجيات التعليمية\n\nيمكنك دراسة الاتجاه، الدعم والمقاومة، RSI، MACD، والمتوسطات المتحركة.\nكل النتائج تعليمية وليست توصية مالية.",
-    news: "📰 الأخبار الاقتصادية\n\nقسم الأخبار جاهز كواجهة. لم يتم ربط مزود أخبار بعد، لذلك لا توجد أخبار مباشرة معروضة.",
-    portfolio: "💼 المحفظة الافتراضية\n\nهذه النسخة لا تنفّذ تداولاً حقيقياً. يمكن إضافة رصيد افتراضي وسجل محاكاة في مرحلة لاحقة.",
-    history: "🧾 سجل التجربة\n\nلا توجد تجارب محفوظة في هذه النسخة بعد. سيتم تفعيل الحفظ عند اعتماد مخطط قاعدة البيانات النهائي.",
-    help: "ℹ️ المساعدة\n\nاضغط /start لعرض القائمة. جميع الأدوات تعليمية وافتراضية فقط."
-  };
-  await sendMessage(env, chatId, messages[action] || "اختر خدمة من القائمة:", mainKeyboard());
+function keyboard(rows) { return { inline_keyboard: rows }; }
+const mainKeyboard = () => keyboard([
+  [{text:'📊 تحليل السوق',callback_data:'analyze'},{text:'🎯 اختيار الأصل',callback_data:'assets'}],
+  [{text:'⏱️ الإطار الزمني',callback_data:'frames'},{text:'📈 المؤشرات',callback_data:'indicators'}],
+  [{text:'📰 الأخبار الاقتصادية',callback_data:'news'},{text:'💼 المحفظة التجريبية',callback_data:'paper'}],
+  [{text:'📜 سجل التحليلات',callback_data:'history'},{text:'💎 الاشتراكات',callback_data:'plans'}],
+  [{text:'ℹ️ المساعدة',callback_data:'help'}]
+]);
+function assetKeyboard() {
+  const keys = Object.entries(ASSETS).map(([k,v])=>({text:(k==='XAUUSD'?'🥇 ':'')+k,callback_data:'asset:'+k}));
+  const rows=[]; for(let i=0;i<keys.length;i+=2) rows.push(keys.slice(i,i+2));
+  rows.push([{text:'⬅️ القائمة الرئيسية',callback_data:'home'}]); return keyboard(rows);
 }
-
-async function sendMessage(env, chatId, text, replyMarkup) {
-  const payload = { chat_id: chatId, text, disable_web_page_preview: true };
-  if (replyMarkup) payload.reply_markup = replyMarkup;
-  const result = await telegramCall(env, "sendMessage", payload);
-  if (!result.ok) console.error("sendMessage failed:", result.description || "unknown error");
-  return result;
-}
-
-async function telegramCall(env, method, payload) {
-  if (!env.TELEGRAM_BOT_TOKEN) {
-    return { ok: false, description: "TELEGRAM_BOT_TOKEN secret is missing" };
-  }
-  try {
-    const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    return await response.json();
-  } catch (error) {
-    return { ok: false, description: safeError(error) };
-  }
-}
-
-function json(data, status = 200) {
-  return new Response(JSON.stringify(data, null, 2), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8", ...corsHeaders() }
-  });
-}
-
-function corsHeaders() {
-  return { "access-control-allow-origin": "*", "access-control-allow-methods": "GET,POST,OPTIONS", "access-control-allow-headers": "content-type" };
-}
-
-function safeError(error) {
-  return String(error?.message || error || "Unknown error").slice(0, 300);
-}
+function frameKeyboard(){return keyboard([[...['5m','15m','30m'].map(x=>({text:x,callback_data:'frame:'+x}))],[...['1h','4h','1d','1w'].map(x=>({text:x,callback_data:'frame:'+x}))],[{text:'⬅️ القائمة الرئيسية',callback_data:'home'}]]);}
+function sma(a,n){if(a.length<n)return null;return a.slice(-n).reduce((x,y)=>x+y,0)/n;}
+function ema(values,n){if(values.length<n)return null;let e=values.slice(0,n).reduce((a,b)=>a+b,0)/n;const k=2/(n+1);for(let i=n;i<values.length;i++)e=values[i]*k+e*(1-k);return e;}
+function rsi(c,n=14){if(c.length<n+1)return null;let up=0,dn=0;for(let i=c.length-n;i<c.length;i++){const d=c[i]-c[i-1];if(d>0)up+=d;else dn-=d;}if(!dn)return 100;const rs=(up/n)/(dn/n);return 100-100/(1+rs);}
+function macd(c){const a=ema(c,12),b=ema(c,26);if(a==null||b==null)return null;return a-b;}
+function atr(rows,n=14){if(rows.length<n+1)return null;const tr=[];for(let i=1;i<rows.length;i++)tr.push(Math.max(rows[i].h-rows[i].l,Math.abs(rows[i].h-rows[i-1].c),Math.abs(rows[i].l-rows[i-1].c)));return sma(tr,n);}
+function aggregate(rows,n){const out=[];for(let i=0;i+n<=rows.length;i+=n){const s=rows.slice(i,i+n);out.push({t:s[0].t,o:s[0].o,h:Math.max(...s.map(x=>x.h)),l:Math.min(...s.map(x=>x.l)),c:s[s.length-1].c});}return out;}
+async function marketData(symbol,frame){const asset=ASSETS[symbol], f=FRAMES[frame];if(!asset||!f)throw new Error('Unsupported symbol/timeframe');const url=`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(asset.yahoo)}?range=${f.range}&interval=${f.interval}`;const r=await fetch(url,{headers:{'User-Agent':'Mozilla/5.0','Accept':'application/json'}});if(!r.ok)throw new Error(`Market data provider returned HTTP ${r.status}`);const j=await r.json();const result=j?.chart?.result?.[0];if(!result)throw new Error(j?.chart?.error?.description||'No market data returned');const q=result.indicators?.quote?.[0];let rows=(result.timestamp||[]).map((t,i)=>({t,o:q.open[i],h:q.high[i],l:q.low[i],c:q.close[i]})).filter(x=>[x.o,x.h,x.l,x.c].every(Number.isFinite));if(f.aggregate)rows=aggregate(rows,f.aggregate);if(rows.length<30)throw new Error('Not enough candles for indicators');return {rows, currency:result.meta?.currency||'', exchange:result.meta?.exchangeName||'', source:'Yahoo Finance chart (indicative; may be delayed)', marketState:result.meta?.marketState||'unknown'};}
+function analyze(rows){const c=rows.map(x=>x.c), last=rows[rows.length-1], r=rsi(c), e20=ema(c,20),e50=ema(c,50),m=macd(c),a=atr(rows),mid=sma(c,20),sd=Math.sqrt(sma(c.slice(-20).map(x=>(x-mid)**2),20)||0),upper=mid+2*sd,lower=mid-2*sd;let bull=0,bear=0;const tests=[];function vote(name,condition){if(condition===true){bull++;tests.push('🟢 '+name);}else if(condition===false){bear++;tests.push('🔴 '+name);}else tests.push('⚪ '+name+' غير حاسم');}
+ vote('السعر مقابل EMA20',e20==null?null:last.c>e20);vote('EMA20 مقابل EMA50',e20==null||e50==null?null:e20>e50);vote('RSI',r==null?null:r>55?true:r<45?false:null);vote('MACD',m==null?null:m>0);vote('نطاق Bollinger',mid==null?null:last.c>mid);
+ const total=bull+bear;let direction='WAIT';if(total>=3&&bull>=4)direction='UP';else if(total>=3&&bear>=4)direction='DOWN';const confidence=total?Math.round(Math.max(bull,bear)/5*100):0;return {price:last.c,time:new Date(last.t*1000).toISOString(),rsi:r,ema20:e20,ema50:e50,macd:m,atr:a,bollUpper:upper,bollLower:lower,direction,confidence,bull,bear,tests};}
+function fmt(n){return n==null?'—':Number(n).toFixed(4);}
+async function getPrefs(env,id){return await env.DB.prepare('SELECT * FROM vpro_preferences WHERE telegram_id=?').bind(String(id)).first()||{symbol:'XAUUSD',timeframe:'15m'};}
+async function setPref(env,id,key,val){const p=await getPrefs(env,id);const next={...p,[key]:val};await env.DB.prepare('INSERT INTO vpro_preferences(telegram_id,symbol,timeframe) VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET symbol=excluded.symbol,timeframe=excluded.timeframe').bind(String(id),next.symbol,next.timeframe).run();}
+async function runAnalysis(env,chatId,userId){const p=await getPrefs(env,userId);const a=ASSETS[p.symbol];await tg(env,'sendMessage',{chat_id:chatId,text:`⏳ جارٍ تحليل ${p.symbol} على ${p.timeframe}...`});try{const d=await marketData(p.symbol,p.timeframe);const x=analyze(d.rows);const label=x.direction==='UP'?'🟢 صاعد':x.direction==='DOWN'?'🔴 هابط':'🟡 محايد / انتظار';const text=`<b>FOREX AI PRO MAX — V PRO</b>\n\nالأصل: <b>${enc(p.symbol)} — ${enc(a.name)}</b>\nالفريم: <b>${p.timeframe}</b>\nالسعر الأخير: <code>${fmt(x.price)}</code>\nالاتجاه التحليلي: <b>${label}</b>\nتوافق المؤشرات: <b>${x.confidence}%</b> (ليس احتمال ربح)\n\n<b>المؤشرات</b>\nRSI(14): ${fmt(x.rsi)}\nEMA20: ${fmt(x.ema20)}\nEMA50: ${fmt(x.ema50)}\nMACD: ${fmt(x.macd)}\nATR(14): ${fmt(x.atr)}\nBollinger Upper: ${fmt(x.bollUpper)}\nBollinger Lower: ${fmt(x.bollLower)}\n\n<b>أسباب التحليل</b>\n${x.tests.map(enc).join('\n')}\n\nوقت آخر شمعة: ${x.time}\nالمصدر: ${enc(d.source)}\n\n⚠️ تحليل تعليمي آلي، وليس توصية أو أمر تداول. بيانات المصدر قد تكون متأخرة أو غير متاحة. لا توجد نسبة نجاح مضمونة.`;await env.DB.prepare('INSERT INTO vpro_analysis(telegram_id,symbol,timeframe,direction,confidence,price,candle_time,source,summary) VALUES(?,?,?,?,?,?,?,?,?)').bind(String(userId),p.symbol,p.timeframe,x.direction,x.confidence,x.price,x.time,d.source,x.tests.join(' | ')).run();await tg(env,'sendMessage',{chat_id:chatId,text,parse_mode:'HTML',reply_markup:keyboard([[{text:'🔄 تحديث التحليل',callback_data:'analyze'},{text:'🎯 تغيير الأصل',callback_data:'assets'}],[{text:'⏱️ تغيير الفريم',callback_data:'frames'},{text:'🏠 الرئيسية',callback_data:'home'}]])});}catch(e){await tg(env,'sendMessage',{chat_id:chatId,text:`تعذر جلب البيانات أو التحليل الآن.\nالسبب: ${enc(e.message)}\nلم يتم اختلاق سعر أو اتجاه. جرّب لاحقًا.`,parse_mode:'HTML',reply_markup:mainKeyboard()});}}
+async function handleCallback(env,q){const data=q.data||'',chatId=q.message.chat.id,user=q.from;await tg(env,'answerCallbackQuery',{callback_query_id:q.id});await ensureDb(env);await env.DB.prepare('INSERT INTO vpro_users(telegram_id,username,first_name) VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name').bind(String(user.id),user.username||'',user.first_name||'').run();if(data==='home'){return tg(env,'sendMessage',{chat_id:chatId,text:'القائمة الرئيسية — اختر الخدمة:',reply_markup:mainKeyboard()});}if(data==='assets')return tg(env,'sendMessage',{chat_id:chatId,text:'اختر الأصل:',reply_markup:assetKeyboard()});if(data.startsWith('asset:')){const s=data.split(':')[1];if(ASSETS[s])await setPref(env,user.id,'symbol',s);return tg(env,'sendMessage',{chat_id:chatId,text:`تم اختيار ${s}. اضغط تحليل السوق أو اختر الفريم.`,reply_markup:mainKeyboard()});}if(data==='frames')return tg(env,'sendMessage',{chat_id:chatId,text:'اختر الإطار الزمني:',reply_markup:frameKeyboard()});if(data.startsWith('frame:')){const f=data.split(':')[1];if(FRAMES[f])await setPref(env,user.id,'timeframe',f);return tg(env,'sendMessage',{chat_id:chatId,text:`تم اختيار ${f}.`,reply_markup:mainKeyboard()});}if(data==='analyze')return runAnalysis(env,chatId,user.id);if(data==='indicators')return tg(env,'sendMessage',{chat_id:chatId,text:'المؤشرات المضمنة: RSI(14)، MACD(12,26)، EMA20/50، Bollinger Bands(20,2)، ATR(14)، المتوسطات والدعم/المقاومة الأساسية. هذه أدوات وصفية وليست ضمانًا لاتجاه السعر.',reply_markup:mainKeyboard()});if(data==='news')return tg(env,'sendMessage',{chat_id:chatId,text:'الأخبار الاقتصادية: لم يتم ربط مزود أخبار موثوق في هذه النسخة. لن نعرض أخبارًا مختلقة. يمكن إضافة مصدر مجاني لاحقًا مع إظهار وقت النشر والمصدر.',reply_markup:mainKeyboard()});if(data==='plans')return tg(env,'sendMessage',{chat_id:chatId,text:'خطط V PRO\n\n🆓 مجاني: التحليل والمؤشرات الأساسية.\n⭐ Pro: تحليلات وسجل موسع (واجهة تجريبية).\n💎 Premium: تنبيهات وتقارير إضافية (واجهة تجريبية).\n\nلا توجد مدفوعات مفعّلة في هذه النسخة، ولا يتم طلب بيانات بطاقات.',reply_markup:mainKeyboard()});if(data==='paper')return tg(env,'sendMessage',{chat_id:chatId,text:'المحفظة التجريبية: هذه النسخة لا تنفذ صفقات حقيقية. سجل التحليلات متاح من زر سجل التحليلات. يمكن إضافة محاكاة دخول وخروج افتراضيين في إصدار لاحق.',reply_markup:mainKeyboard()});if(data==='history'){const r=await env.DB.prepare('SELECT symbol,timeframe,direction,confidence,price,created_at FROM vpro_analysis WHERE telegram_id=? ORDER BY id DESC LIMIT 8').bind(String(user.id)).all();const lines=(r.results||[]).map(x=>`${x.created_at} | ${x.symbol} ${x.timeframe} | ${x.direction} | توافق ${x.confidence}% | ${x.price}`).join('\n');return tg(env,'sendMessage',{chat_id:chatId,text:lines||'لا يوجد سجل بعد. ابدأ بتحليل السوق.',reply_markup:mainKeyboard()});}if(data==='help')return tg(env,'sendMessage',{chat_id:chatId,text:'طريقة الاستخدام:\n1) اختر الأصل.\n2) اختر الفريم.\n3) اضغط تحليل السوق.\n4) اقرأ المؤشرات ووقت الشمعة والمصدر.\n\nUP/DOWN/WAIT وصف تحليلي فقط. نسبة التوافق ليست احتمال ربح. لا توجد صفقات حقيقية أو ضمانات.',reply_markup:mainKeyboard()});}
+async function handleUpdate(env,update){if(update.callback_query)return handleCallback(env,update.callback_query);const m=update.message;if(!m)return;const chatId=m.chat.id,user=m.from;await ensureDb(env);await env.DB.prepare('INSERT INTO vpro_users(telegram_id,username,first_name) VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name').bind(String(user.id),user.username||'',user.first_name||'').run();const t=(m.text||'').trim();if(t==='/start'||t==='/menu'){return tg(env,'sendMessage',{chat_id:chatId,text:`أهلًا بك في FOREX AI PRO MAX — ${VERSION}\nاختر خدمة من الأزرار.`,reply_markup:mainKeyboard()});}if(t==='/help')return tg(env,'sendMessage',{chat_id:chatId,text:'استخدم /start لفتح القائمة.',reply_markup:mainKeyboard()});return tg(env,'sendMessage',{chat_id:chatId,text:'استخدم أزرار القائمة بدل كتابة الأوامر.',reply_markup:mainKeyboard()});}
+export default { async fetch(request,env){const url=new URL(request.url);try{if(url.pathname==='/'&&request.method==='GET')return Response.json({success:true,project:'FOREX AI PRO MAX',version:VERSION,status:'online',mode:'educational-analysis-only'});if(url.pathname==='/health')return Response.json({success:true,version:VERSION,database:!!env.DB,telegram:!!env.TELEGRAM_BOT_TOKEN,market_data:'Yahoo Finance chart endpoint; availability/delay not guaranteed',trading:'paper/educational only'});if(url.pathname==='/db-test'){await ensureDb(env);const r=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'vpro_%'").all();return Response.json({success:true,tables:r.results});}if(url.pathname==='/market-test'){const d=await marketData('XAUUSD','15m');const x=analyze(d.rows);return Response.json({success:true,symbol:'XAUUSD',price:x.price,candle_time:x.time,source:d.source,direction:x.direction,confidence:x.confidence,warning:'Indicative data; may be delayed. Confidence is indicator agreement, not win probability.'});}if(url.pathname==='/set-webhook'&&request.method==='GET'){if(!env.TELEGRAM_BOT_TOKEN)return Response.json({ok:false,error:'Missing TELEGRAM_BOT_TOKEN'}, {status:500});const webhook=`${url.origin}/telegram`;const r=await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/setWebhook`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:webhook,allowed_updates:['message','callback_query']})});return Response.json({webhook_url:webhook,telegram:await r.json()});}if(url.pathname==='/telegram'&&request.method==='POST'){const update=await request.json();await handleUpdate(env,update);return Response.json({ok:true});}return new Response('Not found',{status:404});}catch(e){return Response.json({success:false,error:e.message,version:VERSION},{status:500});}}};
